@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+main.aux
+main.log
+main.fls
+main.fdb_latexmk
+main.toc
+main.out
+SALIDA*/
+chk*/
+ENTRADA_ARCH/
+ARCHIVADO/
+.ipynb_checkpoints/

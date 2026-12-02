@@ -1,0 +1,30 @@
+\chapter{Introducción y preparación}
+
+\section{Objetivo}
+Resolver la práctica \textbf{Streaming Facturas}: procesar con Spark los archivos JSON de facturas que depositan las sucursales, primero en versión batch y después en versión streaming (con trigger, \texttt{maxFilesPerTrigger}, checkpoint y archivado de archivos), y dejar Spark funcionando en un puerto distinto a las prácticas anteriores.
+
+\section{Paso 1: Leer la práctica en Notion}
+Se buscó en Notion la página \textbf{Streaming Facturas} y se leyó completa. Pide leer los JSON de la carpeta \texttt{ENTRADA}, descomponer con \texttt{explode} cada línea de artículo (\texttt{InvoiceLineItems}) en una fila, guardar el resultado en \texttt{SALIDA}, convertir el programa a streaming y responder el checkpoint de tolerancia a fallos.
+
+\section{Paso 2: Descargar el dataset}
+Se creó la carpeta \texttt{streaming\_factura}, se descargó y descomprimió el dataset, y se acomodó como indica la práctica:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+curl -L https://github.com/josepgarcia/datos/raw/main/invoices/invoices.zip -o ZIP/invoices.zip
+unzip ZIP/invoices.zip
+ENTRADA/Invoice-set1.json              (499 facturas)
+DATOS_TMP/Invoice-set2.json y set3.json  (499 y 589 facturas)
+\end{Verbatim}
+
+\section{Paso 3: Entorno con Docker}
+Se reutilizó la imagen \texttt{dataframes-spark} (Python, Java, PySpark y Jupyter). Esta vez los contenedores se ejecutan con el usuario normal (\texttt{--user}) para que los archivos generados no queden con dueño \texttt{root}.
+
+\section{Paso 4: Escribir y ejecutar el notebook}
+Se escribió el notebook \texttt{invoices.ipynb} (generado con \texttt{generar\_notebook.py}) y se ejecutó completo:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp \
+  -v /etc/passwd:/etc/passwd:ro -v "$PWD":/work dataframes-spark \
+  jupyter nbconvert --to notebook --execute --inplace invoices.ipynb
+\end{Verbatim}
+Todas las celdas corrieron sin errores. A continuación se muestra cada celda con su salida real.
+
+\chapter{Ejercicios y casos prácticos}

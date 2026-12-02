@@ -1,0 +1,33 @@
+\documentclass{report}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage[spanish]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[letterpaper, margin=2.5cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{eso-pic}
+\usepackage{fvextra}
+
+% Colores de la UPQ
+\definecolor{UPQguinda}{HTML}{762335}
+\definecolor{UPQazul}{HTML}{1E254A}
+
+% Marco institucional (dos lineas alrededor de cada pagina)
+\AddToShipoutPictureBG{
+    \begin{tikzpicture}[remember picture, overlay]
+        \draw[UPQguinda, line width=6pt]
+            ([shift={(1.4cm,-1.4cm)}]current page.north west)
+            rectangle
+            ([shift={(-1.4cm,1.4cm)}]current page.south east);
+        \draw[UPQazul, line width=6pt]
+            ([shift={(1.55cm,-1.55cm)}]current page.north west)
+            rectangle
+            ([shift={(-1.55cm,1.55cm)}]current page.south east);
+    \end{tikzpicture}
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.8em}

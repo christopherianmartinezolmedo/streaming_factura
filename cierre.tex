@@ -1,0 +1,11 @@
+\chapter{Spark UI y cómo revisarlo}
+
+El script \texttt{spark\_ui\_facturas.py} deja corriendo la consulta de facturas en streaming (lee \texttt{ENTRADA}, trigger de 10 segundos, un archivo por lote) y \texttt{levantar\_ui.sh} la lanza en un contenedor en segundo plano. La interfaz usa el puerto \textbf{4043}, distinto al 4040 (DataFrames) y al 4041 (Streaming):
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+./levantar_ui.sh
+mv DATOS_TMP/Invoice-set2.json ENTRADA/    # simular una sucursal que entrega facturas
+\end{Verbatim}
+Se abre \texttt{http://localhost:4043}. La pestaña \textbf{Structured Streaming} muestra la consulta \texttt{Facturas Writer}, las filas de entrada y la duración de cada micro-lote. Para apagarlo: \texttt{docker rm -f facturas-ui}.
+
+\chapter{Conclusiones}
+Pasar de batch a streaming con archivos requirió pocos cambios: \texttt{readStream} con esquema explícito, \texttt{writeStream} con \texttt{outputMode("append")}, trigger y checkpoint. El resultado fue idéntico al del programa batch (3,990 líneas de artículo en ambos casos), con lotes de 500, 500 y 590 facturas gracias a \texttt{maxFilesPerTrigger=1}. El checkpoint permitió reiniciar la consulta sin duplicar datos, mientras que cambiarlo hizo que se reprocesara todo. Con un socket esto no sería posible, porque no se pueden volver a leer los datos de un lote incompleto, así que no se puede garantizar \texttt{exactly-once}.

@@ -1,0 +1,3 @@
+FROM debian:bookworm-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended texlive-lang-spanish texlive-pictures lmodern latexmk >/dev/null && rm -rf /var/lib/apt/lists/*
+WORKDIR /work

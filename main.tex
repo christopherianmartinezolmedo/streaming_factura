@@ -1,0 +1,529 @@
+\documentclass{report}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage[spanish]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[letterpaper, margin=2.5cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{eso-pic}
+\usepackage{fvextra}
+
+% Colores de la UPQ
+\definecolor{UPQguinda}{HTML}{762335}
+\definecolor{UPQazul}{HTML}{1E254A}
+
+% Marco institucional (dos lineas alrededor de cada pagina)
+\AddToShipoutPictureBG{
+    \begin{tikzpicture}[remember picture, overlay]
+        \draw[UPQguinda, line width=6pt]
+            ([shift={(1.4cm,-1.4cm)}]current page.north west)
+            rectangle
+            ([shift={(-1.4cm,1.4cm)}]current page.south east);
+        \draw[UPQazul, line width=6pt]
+            ([shift={(1.55cm,-1.55cm)}]current page.north west)
+            rectangle
+            ([shift={(-1.55cm,1.55cm)}]current page.south east);
+    \end{tikzpicture}
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.8em}
+
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+{\Large Universidad Politécnica de Querétaro}\\
+\vspace{0.5cm}
+{\Large Ingenieria en Datos e Inteligencia Artificial}\\
+\vspace{1cm}
+\includegraphics[width=6cm]{UPQ-Logo.png}
+
+\vspace{1cm}
+{\huge \bfseries Streaming Facturas}\\
+\vspace{1.5cm}
+
+{\Large Materia: \\Manejo masivo de datos}
+\vspace{1.5cm}
+
+{\Large Grupo: \\IDIA 222}\\
+\vspace{1.5cm}
+
+{\Large Integrantes:}\\
+
+{\Large Martínez Olmedo Christopher Ian}\\
+
+\vspace{1cm}
+{\Large Asesor:\\Javier Moya Moya}\\
+
+\vspace{2cm}
+{\Large Fecha: diciembre de 2026}
+\end{titlepage}
+
+
+\tableofcontents
+
+\newpage
+
+\chapter{Introducción y preparación}
+
+\section{Objetivo}
+Resolver la práctica \textbf{Streaming Facturas}: procesar con Spark los archivos JSON de facturas que depositan las sucursales, primero en versión batch y después en versión streaming (con trigger, \texttt{maxFilesPerTrigger}, checkpoint y archivado de archivos), y dejar Spark funcionando en un puerto distinto a las prácticas anteriores.
+
+\section{Paso 1: Leer la práctica en Notion}
+Se buscó en Notion la página \textbf{Streaming Facturas} y se leyó completa. Pide leer los JSON de la carpeta \texttt{ENTRADA}, descomponer con \texttt{explode} cada línea de artículo (\texttt{InvoiceLineItems}) en una fila, guardar el resultado en \texttt{SALIDA}, convertir el programa a streaming y responder el checkpoint de tolerancia a fallos.
+
+\section{Paso 2: Descargar el dataset}
+Se creó la carpeta \texttt{streaming\_factura}, se descargó y descomprimió el dataset, y se acomodó como indica la práctica:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+curl -L https://github.com/josepgarcia/datos/raw/main/invoices/invoices.zip -o ZIP/invoices.zip
+unzip ZIP/invoices.zip
+ENTRADA/Invoice-set1.json              (499 facturas)
+DATOS_TMP/Invoice-set2.json y set3.json  (499 y 589 facturas)
+\end{Verbatim}
+
+\section{Paso 3: Entorno con Docker}
+Se reutilizó la imagen \texttt{dataframes-spark} (Python, Java, PySpark y Jupyter). Esta vez los contenedores se ejecutan con el usuario normal (\texttt{--user}) para que los archivos generados no queden con dueño \texttt{root}.
+
+\section{Paso 4: Escribir y ejecutar el notebook}
+Se escribió el notebook \texttt{invoices.ipynb} (generado con \texttt{generar\_notebook.py}) y se ejecutó completo:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp \
+  -v /etc/passwd:/etc/passwd:ro -v "$PWD":/work dataframes-spark \
+  jupyter nbconvert --to notebook --execute --inplace invoices.ipynb
+\end{Verbatim}
+Todas las celdas corrieron sin errores. A continuación se muestra cada celda con su salida real.
+
+\chapter{Ejercicios y casos prácticos}
+
+
+\section{Preparación}
+
+Estructura: \texttt{ENTRADA/} con \texttt{Invoice-set1.json} y \texttt{DATOS\_TMP/} con \texttt{Invoice-set2.json} y \texttt{Invoice-set3.json} (los archivos que se moverán a mano para simular nuevas facturas).
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+import os, shutil, time, glob
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import expr
+from pyspark.sql.types import *
+
+spark = (SparkSession.builder.master("local[2]").appName("Streaming-Facturas")
+         .config("spark.ui.port", "4044").config("spark.sql.shuffle.partitions", "2").getOrCreate())
+spark.sparkContext.setLogLevel("ERROR")
+print("Spark", spark.version)
+print("ENTRADA :", sorted(os.listdir("ENTRADA")))
+print("DATOS_TMP:", sorted(os.listdir("DATOS_TMP")))
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Spark 4.3.0
+ENTRADA : ['Invoice-set1.json']
+DATOS_TMP: ['Invoice-set2.json', 'Invoice-set3.json']
+\end{Verbatim}
+
+\section{Versión inicial (batch)}
+
+\subsection{Lectura de datos}
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+raw_df = spark.read.json("./ENTRADA/*.json")
+raw_df.printSchema()
+raw_df.select("InvoiceNumber", "CreatedTime", "StoreID", "PosID", "CustomerType", "PaymentMethod", "DeliveryType", "NumberOfItems").show(5)
+print("Facturas en ENTRADA:", raw_df.count())
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+root
+ |-- CESS: double (nullable = true)
+ |-- CGST: double (nullable = true)
+ |-- CashierID: string (nullable = true)
+ |-- CreatedTime: long (nullable = true)
+ |-- CustomerCardNo: string (nullable = true)
+ |-- CustomerType: string (nullable = true)
+ |-- DeliveryAddress: struct (nullable = true)
+ |    |-- AddressLine: string (nullable = true)
+ |    |-- City: string (nullable = true)
+ |    |-- ContactNumber: string (nullable = true)
+ |    |-- PinCode: string (nullable = true)
+ |    |-- State: string (nullable = true)
+ |-- DeliveryType: string (nullable = true)
+ |-- InvoiceLineItems: array (nullable = true)
+ |    |-- element: struct (containsNull = true)
+ |    |    |-- ItemCode: string (nullable = true)
+ |    |    |-- ItemDescription: string (nullable = true)
+ |    |    |-- ItemPrice: double (nullable = true)
+ |    |    |-- ItemQty: long (nullable = true)
+ |    |    |-- TotalValue: double (nullable = true)
+ |-- InvoiceNumber: string (nullable = true)
+ |-- NumberOfItems: long (nullable = true)
+ |-- PaymentMethod: string (nullable = true)
+ |-- PosID: string (nullable = true)
+ |-- SGST: double (nullable = true)
+ |-- StoreID: string (nullable = true)
+ |-- TaxableAmount: double (nullable = true)
+ |-- TotalAmount: double (nullable = true)
+
++-------------+-------------+-------+------+------------+-------------+-------------+-------------+
+|InvoiceNumber|  CreatedTime|StoreID| PosID|CustomerType|PaymentMethod| DeliveryType|NumberOfItems|
++-------------+-------------+-------+------+------------+-------------+-------------+-------------+
+|     51402977|1595688900348|STR7188|POS956|       PRIME|         CARD|     TAKEAWAY|            4|
+|     91372973|1595688901219|STR8513|POS163|       PRIME|         CARD|HOME-DELIVERY|            4|
+|     93647513|1595688902254|STR8513|POS881|    NONPRIME|         CARD|     TAKEAWAY|            1|
+|      8320594|1595688902254|STR7188|POS825|       PRIME|         CASH|HOME-DELIVERY|            3|
+|      4888607|1595688903258|STR2629|POS172|    NONPRIME|         CASH|HOME-DELIVERY|            2|
++-------------+-------------+-------+------+------------+-------------+-------------+-------------+
+only showing top 5 rows
+Facturas en ENTRADA: 500
+\end{Verbatim}
+
+\subsection{Transformación}
+Se usa \texttt{explode} para convertir cada elemento de \texttt{InvoiceLineItems} en una fila, y luego se aplanan las columnas anidadas.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+explode_df = raw_df.selectExpr("InvoiceNumber", "CreatedTime", "StoreID", "PosID", "CustomerType",
+                               "PaymentMethod", "DeliveryType", "explode(InvoiceLineItems) as LineItem")
+explode_df.printSchema()
+
+limpio_df = (explode_df
+    .withColumn("ItemCode", expr("LineItem.ItemCode"))
+    .withColumn("ItemDescription", expr("LineItem.ItemDescription"))
+    .withColumn("ItemPrice", expr("LineItem.ItemPrice"))
+    .withColumn("ItemQty", expr("LineItem.ItemQty"))
+    .withColumn("TotalValue", expr("LineItem.TotalValue"))
+    .drop("LineItem"))
+limpio_df.printSchema()
+limpio_df.select("InvoiceNumber", "StoreID", "ItemCode", "ItemDescription", "ItemPrice", "ItemQty", "TotalValue").show(5, truncate=False)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+root
+ |-- InvoiceNumber: string (nullable = true)
+ |-- CreatedTime: long (nullable = true)
+ |-- StoreID: string (nullable = true)
+ |-- PosID: string (nullable = true)
+ |-- CustomerType: string (nullable = true)
+ |-- PaymentMethod: string (nullable = true)
+ |-- DeliveryType: string (nullable = true)
+ |-- LineItem: struct (nullable = true)
+ |    |-- ItemCode: string (nullable = true)
+ |    |-- ItemDescription: string (nullable = true)
+ |    |-- ItemPrice: double (nullable = true)
+ |    |-- ItemQty: long (nullable = true)
+ |    |-- TotalValue: double (nullable = true)
+
+root
+ |-- InvoiceNumber: string (nullable = true)
+ |-- CreatedTime: long (nullable = true)
+ |-- StoreID: string (nullable = true)
+ |-- PosID: string (nullable = true)
+ |-- CustomerType: string (nullable = true)
+ |-- PaymentMethod: string (nullable = true)
+ |-- DeliveryType: string (nullable = true)
+ |-- ItemCode: string (nullable = true)
+ |-- ItemDescription: string (nullable = true)
+ |-- ItemPrice: double (nullable = true)
+ |-- ItemQty: long (nullable = true)
+ |-- TotalValue: double (nullable = true)
+
++-------------+-------+--------+---------------+---------+-------+----------+
+|InvoiceNumber|StoreID|ItemCode|ItemDescription|ItemPrice|ItemQty|TotalValue|
++-------------+-------+--------+---------------+---------+-------+----------+
+|51402977     |STR7188|458     |Wine glass     |1644.0   |2      |3288.0    |
+|51402977     |STR7188|283     |Portable Lamps |2236.0   |1      |2236.0    |
+|51402977     |STR7188|498     |Carving knifes |1424.0   |2      |2848.0    |
+|51402977     |STR7188|523     |Oil-lamp clock |1371.0   |2      |2742.0    |
+|91372973     |STR8513|413     |Slipcover      |1896.0   |1      |1896.0    |
++-------------+-------+--------+---------------+---------+-------+----------+
+only showing top 5 rows
+\end{Verbatim}
+
+\subsection{Guardando el resultado}
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+shutil.rmtree("SALIDA_BATCH", ignore_errors=True)
+limpio_df.write.mode("overwrite").json("./SALIDA_BATCH")
+print("Líneas de artículo guardadas (batch, solo set1):", spark.read.json("./SALIDA_BATCH").count())
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Líneas de artículo guardadas (batch, solo set1): 1249
+\end{Verbatim}
+
+\section{Modificando para streaming}
+
+\subsection{Ejercicio: adapta el programa para el procesamiento en tiempo real}
+Cambios: \texttt{read} → \texttt{readStream} (la fuente de ficheros exige un \textbf{esquema} explícito), \texttt{write} → \texttt{writeStream}, \texttt{mode("overwrite")} → \texttt{outputMode("append")}, se quita \texttt{save()}, se agrega \texttt{trigger} y se termina con \texttt{start()}.
+
+\textbf{Modo de salida:} \texttt{append}, porque cada archivo nuevo solo genera filas nuevas y nunca modifica salidas anteriores (no hay agregaciones).
+
+\textbf{Trigger:} la práctica pide 5 minutos; para pruebas se usan 10 segundos.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+invoice_schema = StructType([
+    StructField("InvoiceNumber", StringType(), True),
+    StructField("CreatedTime", StringType(), True),
+    StructField("StoreID", StringType(), True),
+    StructField("PosID", StringType(), True),
+    StructField("CustomerType", StringType(), True),
+    StructField("PaymentMethod", StringType(), True),
+    StructField("DeliveryType", StringType(), True),
+    StructField("InvoiceLineItems", ArrayType(StructType([
+        StructField("ItemCode", StringType(), True),
+        StructField("ItemDescription", StringType(), True),
+        StructField("ItemPrice", DoubleType(), True),
+        StructField("ItemQty", IntegerType(), True),
+        StructField("TotalValue", DoubleType(), True)
+    ])), True)
+])
+
+def transformar(df):
+    e = df.selectExpr("InvoiceNumber", "CreatedTime", "StoreID", "PosID", "CustomerType",
+                      "PaymentMethod", "DeliveryType", "explode(InvoiceLineItems) as LineItem")
+    return (e.withColumn("ItemCode", expr("LineItem.ItemCode"))
+             .withColumn("ItemDescription", expr("LineItem.ItemDescription"))
+             .withColumn("ItemPrice", expr("LineItem.ItemPrice"))
+             .withColumn("ItemQty", expr("LineItem.ItemQty"))
+             .withColumn("TotalValue", expr("LineItem.TotalValue"))
+             .drop("LineItem"))
+
+for d in ("SALIDA", "chk-point-dir"): shutil.rmtree(d, ignore_errors=True)
+
+raw_s = (spark.readStream.format("json").schema(invoice_schema)
+         .option("maxFilesPerTrigger", 1)          # ampliación: un archivo por micro-lote
+         .load("./ENTRADA"))
+print("¿raw_s es streaming?", raw_s.isStreaming)
+limpio_s = transformar(raw_s)
+
+facturaWriterQuery = (limpio_s.writeStream.format("json")
+    .queryName("Facturas Writer")
+    .outputMode("append")
+    .option("path", "./SALIDA")
+    .option("checkpointLocation", "chk-point-dir")
+    .trigger(processingTime="10 seconds")
+    .start())
+facturaWriterQuery.explain(True)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+¿raw_s es streaming? True
+No physical plan. Waiting for data.
+\end{Verbatim}
+
+En un script independiente la última línea sería \texttt{facturaWriterQuery.awaitTermination()}, que deja el programa escuchando para siempre. En el notebook se usa \texttt{awaitTermination(timeout)} para que la celda termine.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+def total_salida():
+    return spark.read.json("./SALIDA").count() if glob.glob("SALIDA/*.json") else 0
+
+time.sleep(14)
+print("Tras procesar set1 -> filas en SALIDA:", total_salida())
+con_datos = [p for p in facturaWriterQuery.recentProgress if p["numInputRows"] > 0][-1]
+print("Último lote con datos: lote", con_datos["batchId"], "| filas de entrada:", con_datos["numInputRows"])
+facturaWriterQuery.explain()
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Tras procesar set1 -> filas en SALIDA: 1249
+Último lote con datos: lote 0 | filas de entrada: 500
+== Physical Plan ==
+*(1) Project [InvoiceNumber#190, CreatedTime#191, StoreID#192, PosID#193, CustomerType#194, PaymentMethod#195, DeliveryType#196, LineItem#166.ItemCode AS ItemCode#168, LineItem#166.ItemDescription AS ItemDescription#170, LineItem#166.ItemPrice AS ItemPrice#172, LineItem#166.ItemQty AS ItemQty#174, LineItem#166.TotalValue AS TotalValue#176]
++- *(1) Generate explode(InvoiceLineItems#197), [InvoiceNumber#190, CreatedTime#191, StoreID#192, PosID#193, CustomerType#194, PaymentMethod#195, DeliveryType#196], false, [LineItem#166]
+   +- *(1) Filter ((size(InvoiceLineItems#197, false) > 0) AND isnotnull(InvoiceLineItems#197))
+      +- FileScan json [InvoiceNumber#190,CreatedTime#191,StoreID#192,PosID#193,CustomerType#194,PaymentMethod#195,DeliveryType#196,InvoiceLineItems#197] Batched: false, DataFilters: [(size(InvoiceLineItems#197, false) > 0), isnotnull(InvoiceLineItems#197)], Format: JSON, Location: InMemoryFileIndex(1 paths)[file:/work/ENTRADA/Invoice-set1.json], PartitionFilters: [], PushedFilters: [IsNotNull(InvoiceLineItems)], ReadSchema: struct<InvoiceNumber:string,CreatedTime:string,StoreID:string,PosID:string,CustomerType:string,Pa...
+\end{Verbatim}
+
+\subsection{Simulando la llegada de archivos}
+Se mueven los archivos de \texttt{DATOS\_TMP} a \texttt{ENTRADA}, igual que haría una sucursal.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+shutil.move("DATOS_TMP/Invoice-set2.json", "ENTRADA/Invoice-set2.json")
+print("Movido set2 -> ENTRADA")
+time.sleep(16)
+print("Filas en SALIDA:", total_salida())
+shutil.move("DATOS_TMP/Invoice-set3.json", "ENTRADA/Invoice-set3.json")
+print("Movido set3 -> ENTRADA")
+time.sleep(16)
+print("Filas en SALIDA:", total_salida())
+print("ENTRADA :", sorted(os.listdir("ENTRADA")), "| DATOS_TMP:", sorted(os.listdir("DATOS_TMP")))
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Movido set2 -> ENTRADA
+Filas en SALIDA: 2506
+Movido set3 -> ENTRADA
+Filas en SALIDA: 3990
+ENTRADA : ['Invoice-set1.json', 'Invoice-set2.json', 'Invoice-set3.json'] | DATOS_TMP: []
+\end{Verbatim}
+
+\subsection{Comprobación contra la versión batch}
+Se cuentan las líneas de artículo que daría el programa batch sobre los tres archivos y se compara con lo que escribió el streaming.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+esperado = transformar(spark.read.schema(invoice_schema).json("./ENTRADA/*.json")).count()
+obtenido = total_salida()
+print("Batch sobre los 3 archivos:", esperado)
+print("Streaming (SALIDA)       :", obtenido)
+print("¿Coinciden?", esperado == obtenido)
+spark.read.json("./SALIDA").select("InvoiceNumber", "StoreID", "ItemDescription", "ItemQty", "TotalValue").show(5, truncate=False)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Batch sobre los 3 archivos: 3990
+Streaming (SALIDA)       : 3990
+¿Coinciden? True
++-------------+-------+-----------------+-------+----------+
+|InvoiceNumber|StoreID|ItemDescription  |ItemQty|TotalValue|
++-------------+-------+-----------------+-------+----------+
+|94201418     |STR7443|Closet           |2      |3374.0    |
+|94201418     |STR7443|Grandmother clock|1      |1301.0    |
+|94201418     |STR7443|Projection clock |1      |2365.0    |
+|94201418     |STR7443|Dough scraper    |2      |1960.0    |
+|8749479      |STR5864|Hanging curtains |2      |3792.0    |
++-------------+-------+-----------------+-------+----------+
+only showing top 5 rows
+\end{Verbatim}
+
+\section{Monitorización}
+
+Progreso de cada micro-lote (un archivo por lote por \texttt{maxFilesPerTrigger=1}).
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+for p in facturaWriterQuery.recentProgress:
+    if p["numInputRows"] > 0:
+        print(f"lote {p['batchId']}: filas de entrada = {p['numInputRows']}, duración = {p['batchDuration']} ms")
+print("Estado:", facturaWriterQuery.status["message"])
+print("¿Sigue activa?", facturaWriterQuery.isActive)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+lote 0: filas de entrada = 500, duración = 584 ms
+lote 1: filas de entrada = 500, duración = 520 ms
+lote 2: filas de entrada = 590, duración = 275 ms
+Estado: Waiting for next trigger
+¿Sigue activa? True
+\end{Verbatim}
+
+\section{Tolerancia a fallos y checkpoints}
+
+Se detiene la consulta (como si la aplicación se cayera) y se reinicia \textbf{con el mismo} \texttt{checkpointLocation}. Spark recuerda qué archivos ya procesó, así que no debe repetir nada. Después se lanza la misma consulta con \textbf{otro} checkpoint y otra salida, lo que equivale a empezar de cero.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+facturaWriterQuery.stop()
+print("Archivos de checkpoint:", sorted(os.listdir("chk-point-dir")))
+print("Lotes confirmados (commits):", sorted(os.listdir("chk-point-dir/commits")))
+antes = total_salida()
+
+# Reinicio con el MISMO checkpoint
+q2 = (limpio_s.writeStream.format("json").queryName("Facturas Writer").outputMode("append")
+      .option("path", "./SALIDA").option("checkpointLocation", "chk-point-dir")
+      .trigger(processingTime="10 seconds").start())
+time.sleep(15); q2.stop()
+print("Filas antes del reinicio:", antes, "| después (mismo checkpoint):", total_salida(), "-> sin duplicados")
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Archivos de checkpoint: ['.metadata.crc', 'commits', 'metadata', 'offsets', 'sources']
+Lotes confirmados (commits): ['.0.crc', '.1.crc', '.2.crc', '0', '1', '2']
+Filas antes del reinicio: 3990 | después (mismo checkpoint): 3990 -> sin duplicados
+\end{Verbatim}
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+# Reinicio con OTRO checkpoint y otra carpeta de salida: reprocesa todo
+shutil.rmtree("SALIDA_CHK2", ignore_errors=True); shutil.rmtree("chk-nuevo", ignore_errors=True)
+q3 = (limpio_s.writeStream.format("json").outputMode("append")
+      .option("path", "./SALIDA_CHK2").option("checkpointLocation", "chk-nuevo")
+      .trigger(processingTime="5 seconds").start())
+time.sleep(25); q3.stop()
+print("Filas con checkpoint nuevo:", spark.read.json("./SALIDA_CHK2").count(), "(procesó los 3 archivos otra vez desde cero)")
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Filas con checkpoint nuevo: 3990 (procesó los 3 archivos otra vez desde cero)
+\end{Verbatim}
+
+\subsection{Checkpoint: Tolerancia a fallos (respuesta)}
+\textbf{Pregunta:} si el \texttt{writeStream} usa como fuente un socket (\texttt{nc}) y el proceso se cae a mitad de un micro-batch, ¿se puede reiniciar y garantizar \texttt{exactly-once}?
+
+\textbf{Respuesta: no.} Para exactly-once se necesita, entre otras cosas, que la fuente permita \textbf{volver a leer} los datos del micro-batch que quedó incompleto. El checkpoint guarda el rango de datos del lote (la posición de lectura), pero un socket es un flujo que solo se lee una vez: lo que se envió mientras la aplicación estaba caída, o el lote que no alcanzó a confirmarse, ya no se puede pedir de nuevo, así que se pierden datos (comportamiento \emph{at most once}). Por eso la documentación indica que la fuente socket solo debe usarse para pruebas.
+
+En cambio, con una fuente de \textbf{ficheros} como la de las facturas (o con Kafka) sí se puede: el archivo sigue en \texttt{ENTRADA}, y el checkpoint dice qué archivos ya se confirmaron. En la celda anterior se comprobó: al reiniciar con el mismo checkpoint no hubo duplicados ni pérdidas. Las otras condiciones también se cumplen aquí: la lógica es determinista (solo \texttt{explode} y columnas) y el sink de ficheros es idempotente por lote.
+
+\section{Ampliación: archivar archivos procesados (cleanSource)}
+
+Con \texttt{cleanSource=archive} y \texttt{sourceArchiveDir}, Spark mueve cada archivo procesado a otra carpeta. El directorio de archivo no puede estar dentro de la carpeta de entrada.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+ARCH = os.path.abspath("ARCHIVADO")   # ruta absoluta
+for d in ("ENTRADA_ARCH", "ARCHIVADO", "chk-arch", "SALIDA_ARCH"): shutil.rmtree(d, ignore_errors=True)
+os.makedirs("ENTRADA_ARCH"); os.makedirs("ARCHIVADO")
+shutil.copy("ENTRADA/Invoice-set1.json", "ENTRADA_ARCH/Invoice-set1.json")
+qa = (transformar(spark.readStream.format("json").schema(invoice_schema)
+        .option("cleanSource", "archive").option("sourceArchiveDir", ARCH)
+        .load("./ENTRADA_ARCH"))
+      .writeStream.format("json").outputMode("append").option("path", "./SALIDA_ARCH")
+      .option("checkpointLocation", "chk-arch").trigger(processingTime="3 seconds").start())
+time.sleep(10)
+print("Tras set1 -> ENTRADA_ARCH:", os.listdir("ENTRADA_ARCH"))
+shutil.copy("ENTRADA/Invoice-set2.json", "ENTRADA_ARCH/Invoice-set2.json")
+time.sleep(10); qa.stop()
+print("Tras set2 -> ENTRADA_ARCH:", os.listdir("ENTRADA_ARCH"))
+print("ARCHIVADO:", [os.path.relpath(os.path.join(r, f)) for r, _, fs in os.walk("ARCHIVADO") for f in fs])
+print("Filas escritas:", spark.read.json("./SALIDA_ARCH").count())
+for d in ("ENTRADA_ARCH", "ARCHIVADO", "chk-arch", "SALIDA_ARCH"): shutil.rmtree(d, ignore_errors=True)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Tras set1 -> ENTRADA_ARCH: ['Invoice-set1.json']
+Tras set2 -> ENTRADA_ARCH: ['Invoice-set2.json']
+ARCHIVADO: ['ARCHIVADO/work/ENTRADA_ARCH/Invoice-set1.json']
+Filas escritas: 2506
+\end{Verbatim}
+
+Spark archiva un archivo cuando se confirma el micro-lote \textbf{siguiente}, por eso \texttt{set1} ya está archivado y \texttt{set2} (el más reciente) todavía permanece en la carpeta de entrada. Además \texttt{sourceArchiveDir} debe ser una ruta absoluta.
+
+\section{Spark UI}
+
+Para dejar la consulta corriendo y revisar la pestaña \emph{Structured Streaming} se usa \texttt{spark\_ui\_facturas.py} (puerto 4043).
+
+\chapter{Spark UI y cómo revisarlo}
+
+El script \texttt{spark\_ui\_facturas.py} deja corriendo la consulta de facturas en streaming (lee \texttt{ENTRADA}, trigger de 10 segundos, un archivo por lote) y \texttt{levantar\_ui.sh} la lanza en un contenedor en segundo plano. La interfaz usa el puerto \textbf{4043}, distinto al 4040 (DataFrames) y al 4041 (Streaming):
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+./levantar_ui.sh
+mv DATOS_TMP/Invoice-set2.json ENTRADA/    # simular una sucursal que entrega facturas
+\end{Verbatim}
+Se abre \texttt{http://localhost:4043}. La pestaña \textbf{Structured Streaming} muestra la consulta \texttt{Facturas Writer}, las filas de entrada y la duración de cada micro-lote. Para apagarlo: \texttt{docker rm -f facturas-ui}.
+
+\chapter{Conclusiones}
+Pasar de batch a streaming con archivos requirió pocos cambios: \texttt{readStream} con esquema explícito, \texttt{writeStream} con \texttt{outputMode("append")}, trigger y checkpoint. El resultado fue idéntico al del programa batch (3,990 líneas de artículo en ambos casos), con lotes de 500, 500 y 590 facturas gracias a \texttt{maxFilesPerTrigger=1}. El checkpoint permitió reiniciar la consulta sin duplicar datos, mientras que cambiarlo hizo que se reprocesara todo. Con un socket esto no sería posible, porque no se pueden volver a leer los datos de un lote incompleto, así que no se puede garantizar \texttt{exactly-once}.
+
+
+\end{document}
